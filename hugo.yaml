@@ -201,4 +201,4 @@ markup:
         enable: true
         delimiters:
           block: [['$$', '$$']]
-          inline: [['\(', '\)']]
+          inline: [['\(', '\)'], ['$', '$']]
