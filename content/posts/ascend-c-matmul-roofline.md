@@ -70,10 +70,11 @@ $$
 
 ### 3.1 MMAD 计算时间
 
-由矩阵乘的定义，每个输出元素沿 K 方向做 $K$ 次乘法和 $K-1$ 次加法。按 Cube 的乘加吞吐量建模时，从零开始累加，每个输出元素计 $K$ 次乘加。输出矩阵共有 $MN$ 个元素，因此总计算量为
+由矩阵乘的定义，每个输出元素沿 K 方向做 $K$ 次乘法和 $K-1$ 次加法，按照cube指令算相当于k次融合乘加（一个FMA）。
+输出矩阵共有 $MN$ 个元素，因此总计算量可以约等于
 
 $$
-F=MNK\quad\mathrm{MAC}
+F=MNK\quad\
 $$
 
 一拍就是一个时钟周期。若一个 Cube 核每拍最多完成 $u$ 次乘加，工作频率为 $f$ Hz，则单核每秒最多完成 $uf$ 次乘加。使用 $p$ 个核时，
@@ -82,16 +83,19 @@ $$
 P_{\mathrm{core}}=uf,\qquad P_{\mathrm{cube}}=puf
 $$
 
-下面沿用 [CANN 矩阵乘性能建模示例](https://gitcode.com/cann/cann-samples/blob/master/Samples/2_Performance/matmul_story/docs/quant_matmul_mx_performance.md#算子性能建模)的写法。假设目标芯片在当前精度下，单核每拍的计算量等效于完成一次 $16\times C_0$ 与 $C_0\times16$ 的矩阵乘，即 $u=16\times C_0\times16$。MMAD 的理论计算时间为
+所以 MMAD 的理论计算时间为
 
 $$
-T_{\mathrm{cube}}=\frac{MNK}{puf}
-=\frac{M\times K\times N}{16\times C_0\times16\times\text{核数}\times\text{频率}}
+T_{\mathrm{cube}}=\frac{M\times K\times N}{16\times C_0\times16\times\text{核数}\times\text{频率}}
 $$
 
-这里的 $C_0$ 表示这个等效计算块在 K 方向的长度。它和存储对齐容易混淆。以 [32 B 的分形内轴](https://asc.gitcode.com/guide/technical_appendix/concepts_and_terms/neural_networks_and_operators/data_layout.html)为例，32 B 能容纳 8 个 FP32 元素或 16 个 FP16 元素。仅凭这个对齐要求无法推算每拍的乘加次数，实际建模时要根据芯片、数据类型和计算模式确定 $u$。
+$u$ 由芯片和输入数据类型决定。若硬件规格给出的每拍计算量等效于 $m_0\times k_0$ 与 $k_0\times n_0$ 两个矩阵相乘，则 $u=m_0k_0n_0$。
 
-一条 MMAD 指令处理的基础块可以更大。按峰值吞吐量估算，完成一个基础块需要 $M_bN_bK_b/u$ 个时钟周期。下文各式中的 $16\times C_0\times16$ 均可按目标硬件的 $u$ 代入。
+这里描述的是峰值吞吐量。一条 MMAD 指令处理的基础块可以更大，其理论计算周期数为 $M_bN_bK_b/u$。
+
+这里的 $16\times C_0\times16$ 表示的就是芯片每拍可以完成的计算，也就是 $u$，其中这个 $C_0$ 类似于规约轴（k轴）上要处理的元素个数，不同的数据类型对应不同的大小，本质是要保证在一个硬件对齐大小内的元素个数，比如硬件对齐要求32byte，那么fp32的$C_0=8$，fp16的$C_0=16$。
+
+${16\times C_0\times16\times\text{核数}\times\text{频率}}$ 其实就是芯片的理论算力，我们常听到的针对FP16的FLOP/s，FP8的FLOP/s就是这么计算得来的。
 
 若使用浮点算力（FLOP/s），一次乘加计作两次浮点运算。总计算量和峰值算力同时乘 2，得到相同的计算时间。
 
@@ -103,8 +107,8 @@ $$
 
 按 $M_b\times N_b$ 切分输出矩阵。假设各输出块独立从 GM 搬入所需的 A、B 数据，则同一份输入会被多次读取。
 
-- 沿 N 方向共有 $N/N_b$ 个输出块，A 的同一个行块需要搬入 $N/N_b$ 次。
-- 沿 M 方向共有 $M/M_b$ 个输出块，B 的同一个列块需要搬入 $M/M_b$ 次。
+- 沿 N 方向共有 $N/N_b$ 个输出块，A 的同一个行块 需要搬入 $N/N_b$ 次。
+- 沿 M 方向共有 $M/M_b$ 个输出块，B 的同一个列块 需要搬入 $M/M_b$ 次。
 
 两侧的搬运量分别为
 
@@ -114,25 +118,25 @@ Q_A=MKs_A\frac{N}{N_b},
 Q_B=NKs_B\frac{M}{M_b}
 $$
 
-下文假设 A、B 使用相同的输入类型，记 $s_A=s_B=s=\mathrm{sizeof}(\mathrm{dtype})$。将总搬运量 $Q_A+Q_B$ 除以 MTE2 综合带宽，得到
+由总搬运量除以 MTE2 综合带宽，得到
 
 $$
 \begin{aligned}
 T_{\mathrm{mte2}}&=\frac{\left(M\cdot\frac{N}{\mathrm{baseN}}+N\cdot\frac{M}{\mathrm{baseM}}\right)\cdot K}{\mathrm{BandWidth}_{\mathrm{mte2}}} \\
-&\quad{}\times \mathrm{sizeof}(\mathrm{dtype})
+&\quad{}\times \left(\mathrm{sizeof}(\mathrm{dtype})\right)
 \end{aligned}
 $$
 
-MTE2 读取的是 GM 地址。启用 [L2 缓存](https://asc.gitcode.com/api/SIMD-API/c_api/cache_ctrl/overview.html)时，命中后由 L2 提供数据，未命中时需要访问外存。下式沿用示例中的 DDR 下标来表示外存，在采用 HBM 的设备上按 HBM 估算。若首次读取来自外存，重复读取全部命中 L2，则可将搬运量拆为两部分。
+MTE2 的综合带宽受 DDR 和 L2 两级存储影响。若假设首次访问从 DDR 读取，后续重复访问全部命中 L2，则可将搬运量拆为两部分。
 
 $$
-\mathrm{Size}_{\mathrm{DDR}}=(M+N)\cdot K\cdot \mathrm{sizeof}(\mathrm{dtype})
+\mathrm{Size}_{\mathrm{DDR}}=(M+N)\cdot K\cdot \left(\mathrm{sizeof}(\mathrm{dtype})\right)
 $$
 
 $$
 \begin{aligned}
 \mathrm{Size}_{\mathrm{L2}}&=\left(M\cdot\frac{N}{\mathrm{baseN}}+N\cdot\frac{M}{\mathrm{baseM}}\right)\cdot K \\
-&\quad{}\times \mathrm{sizeof}(\mathrm{dtype}) \\
+&\quad{}\times \left(\mathrm{sizeof}(\mathrm{dtype})\right) \\
 &\quad{}- \mathrm{Size}_{\mathrm{DDR}}
 \end{aligned}
 $$
@@ -143,49 +147,41 @@ $$
 T_{\mathrm{mte2}}\approx\frac{\mathrm{Size}_{\mathrm{DDR}}}{\mathrm{BandWidth}_{\mathrm{DDR}}}+\frac{\mathrm{Size}_{\mathrm{L2}}}{\mathrm{BandWidth}_{\mathrm{L2}}}
 $$
 
-其中 $\mathrm{BandWidth}_{\mathrm{DDR}}$ 和 $\mathrm{BandWidth}_{\mathrm{L2}}$ 分别表示从外存和 L2 向各核 L1 搬入数据的有效带宽。上式按数据来源分摊时间，与使用综合带宽的公式是同一条流水的两种估算方法。
+其中${\mathrm{BandWidth}_{\mathrm{DDR}}}$ 表示的是从DDR(或称HBM或称GM)搬运到L1的带宽， ${\mathrm{BandWidth}_{\mathrm{L2}}}$ 表示的是从L2搬运到L1的带宽。
 
-#### 以 3 × 3 输出分块为例
+这两种写法估算的是同一条流水。若输入已驻留在 L1 并跨输出块复用，应按实际从 GM 搬入的次数重新计算 $Q_A$ 和 $Q_B$。
 
-下面用一个例子说明 MTE2 的综合带宽怎么算。将 A 沿 M 方向分成 3 个行块，将 B 沿 N 方向分成 3 个列块，得到 9 个输出块。图中以 N 为内层循环，先算完第一行的 `block00`、`block01`、`block02`，再换到下一行。
+下面我用一个实际的案例说明一下如何理解MTE2的综合带宽：
 
-![A 的三个行块和 B 的三个列块相乘，输出矩阵 C 按行从左向右遍历](/images/ascend-c/matmul-roofline-blocks.png)
+![alt text](image.png)
 
-先假设 L2 初始为空、容量足够，读入的数据在后续访问前不会被替换。各输出块独立搬入 A、B，不跨块复用 L1。按图中的顺序逐块访问，表里的 `A[i,:]` 和 `B[:,j]` 分别代表第 i 个行块和第 j 个列块。
+如图所示我们假设一个矩阵乘按照这个方式进行分块，遍历的时候内轴设置成N方向，当然也可以是M方向。
 
-| 输出块 | A 行块 | A 数据来源 | B 列块 | B 数据来源 |
-| --- | --- | --- | --- | --- |
-| `block00` | `A[0,:]` | 外存 | `B[:,0]` | 外存 |
-| `block01` | `A[0,:]` | L2 | `B[:,1]` | 外存 |
-| `block02` | `A[0,:]` | L2 | `B[:,2]` | 外存 |
-| `block10` | `A[1,:]` | 外存 | `B[:,0]` | L2 |
-| `block11` | `A[1,:]` | L2 | `B[:,1]` | L2 |
-| `block12` | `A[1,:]` | L2 | `B[:,2]` | L2 |
-| `block20` | `A[2,:]` | 外存 | `B[:,0]` | L2 |
-| `block21` | `A[2,:]` | L2 | `B[:,1]` | L2 |
-| `block22` | `A[2,:]` | L2 | `B[:,2]` | L2 |
+下面用一张表表示处理block00~block22需要如何搬运A/B到L1, 我们假设L2的缓存大小无限
 
-看 `block01` 和 `block10` 就能理解两种复用。计算 `block01` 时，刚用过的 `A[0,:]` 命中 L2，`B[:,1]` 需要首次读取。换到 `block10` 时，新的 `A[1,:]` 需要首次读取，`B[:,0]` 已经在计算 `block00` 时读过。
+搬运A:
+|block|A使用GM|A使用L2|B使用GM|B使用L2|
+|--|--|--|--|--|
+| block00= A[0,:]*B[:,0] | ✅️ ||✅️ |
+| block01= A[0,:]*B[:,1] | |✅️ |✅️ |
+| block02= A[0,:]*B[:,2] | |✅️ |✅️ |
+| block10= A[1,:]*B[:,0] | ✅️ |||✅️ |
+| block11= A[1,:]*B[:,1] | |✅️ ||✅️ |
+| block12= A[1,:]*B[:,2] | |✅️ ||✅️ |
+| block20= A[2,:]*B[:,0] | ✅️ |||✅️ |
+| block21= A[2,:]*B[:,1] | |✅️ ||✅️ |
+| block22= A[2,:]*B[:,2] | |✅️ ||✅️ |
 
-每个行块和列块都使用了 3 次，其中 1 次来自外存，2 次命中 L2。也就是说，MTE2 一共搬入了 3 份 A 和 3 份 B，外存只需提供 1 份 A 和 1 份 B。令 $S=(M+N)Ks$ 表示完整读一遍 A、B 的字节数，代入上面的公式就能得到
+可以看出在对于A/B矩阵，我们只要从GM上搬运一次完整的A/B，后续全部使用L2上的，也就是说只有 $M \times K \times sizeof(dtype) + K \times N \times sizeof(dtype)$ 的数据量搬运需要使用HBM的带宽，$M \times K \times (\frac{N}{baseN}-1) \times sizeof(dtype) + K \times N \times (\frac{M}{baseM}-1) \times sizeof(dtype) $ 的数据量搬运来自L2的带宽，分别用这两个数据搬运量除以各自的带宽相加，即为MTE2的综合搬运计时。
 
-$$
-T_{\mathrm{mte2}}\approx
-\frac{S}{\mathrm{BandWidth}_{\mathrm{DDR}}}
-+\frac{2S}{\mathrm{BandWidth}_{\mathrm{L2}}}
-$$
+我们延伸一下，因为当前设想的是L2无限大，所以不管是遍历方向是N方向作为内轴还是M作为内轴，都是固定大小的数据量（也就是一个A和一个B的大小）需要从HBM搬运，所以此时遍历方向无影响；但是如果L2有大小呢，为了更多的命中L2，到底是走哪个遍历方向需要根据L2大小和shape做验证。
 
-这里统计的是按顺序访问时的理想流量。多核同时读同一地址时，还可能发生[同地址访问冲突](https://asc.gitcode.com/guide/operator_practice/simd_operator_optimization/memory_access/avoid_same_address_access.html)，不能用这张表直接推断每个核的命中情况。
+当然现在有一种更出色的遍历方式，也就是滑窗，这可以有效的提高L2命中，类似如下
 
-#### 遍历顺序怎样影响 L2 命中
+![alt text](image-1.png)
 
-在上述假设下，交换 M、N 的遍历顺序不会改变外存读取量。当 L2 容量有限时，以 N 为内层循环可以连续复用 A 的行块，以 M 为内层循环可以连续复用 B 的列块。哪种顺序更合适，取决于块大小、缓存容量和多核调度。
 
-下图展示了滑窗调度中可以采用的蛇形遍历。第一行从左向右，第二行从右向左。这样从 `block02` 切换到 `block12` 时，两个输出块紧接着使用同一个 `B[:,2]`，缩短了这份数据两次访问之间的间隔。
 
-![蛇形遍历在右端从 block02 转到 block12，在左端从 block10 转到 block20](/images/ascend-c/matmul-roofline-snake.png)
-
-如果输入已驻留在 L1 并跨输出块复用，连相应的 MTE2 请求也可以省去。此时应按实际搬入次数重新计算 $Q_A$ 和 $Q_B$。
 
 ### 3.3 MTE1 搬运时间
 
@@ -193,8 +189,8 @@ MTE1 是核内流水。对一次基础块计算，A 侧需要搬运 $M_bK_b$ 个
 
 $$
 \begin{aligned}
-t_{\mathrm{mte1}}&=\frac{\mathrm{baseM}\cdot\mathrm{baseK}\cdot \mathrm{sizeof}(\mathrm{dtype})}{\mathrm{BandWidth}_{\mathrm{L0A}}} \\
-&\quad{}+\frac{\mathrm{baseN}\cdot\mathrm{baseK}\cdot \mathrm{sizeof}(\mathrm{dtype})}{\mathrm{BandWidth}_{\mathrm{L0B}}}
+T_{\mathrm{mte1}}&=\frac{\mathrm{baseM}\cdot\mathrm{baseK}\cdot \left(\mathrm{sizeof}(\mathrm{dtype})\right)}{\mathrm{BandWidth}_{\mathrm{L0A}}} \\
+&\quad{}+\frac{\mathrm{baseN}\cdot\mathrm{baseK}\cdot \left(\mathrm{sizeof}(\mathrm{dtype})\right)}{\mathrm{BandWidth}_{\mathrm{L0B}}}
 \end{aligned}
 $$
 
@@ -217,7 +213,7 @@ $$
 假设所有 K 分块的部分积均在 L0C 中累加，完成归约后，每个输出元素只写回 GM 一次。输出矩阵有 $MN$ 个元素，搬出时间为
 
 $$
-T_{\mathrm{fixp}}=\frac{M\times N\times s_C}{\mathrm{BandWidth}_{\mathrm{fixp}}}
+T_{\mathrm{fixp}}=\frac{M\times N\times \mathrm{sizeof}(\mathrm{dtype})}{\mathrm{BandWidth}_{\mathrm{fixp}}}
 $$
 
 这里的 $s_C$ 按写入 GM 的输出类型计算，L0C 内部的累加精度不影响最终写回的字节数。增加 K 会增加乘加次数，但不改变最终输出的元素个数。
@@ -234,7 +230,7 @@ $$
 \begin{aligned}
 &\frac{M\times K\times N}{16\times C_0\times16\times\text{核数}\times\text{频率}} \\
 &\geq \frac{\left(M\cdot\frac{N}{\mathrm{baseN}}+N\cdot\frac{M}{\mathrm{baseM}}\right)\cdot K}{\mathrm{BandWidth}_{\mathrm{mte2}}} \\
-&\quad{}\times \mathrm{sizeof}(\mathrm{dtype})
+&\quad{}\times \left(\mathrm{sizeof}(\mathrm{dtype})\right)
 \end{aligned}
 $$
 
@@ -243,7 +239,7 @@ $$
 $$
 \begin{aligned}
 \mathrm{BandWidth}_{\mathrm{mte2}}&\geq \left(\frac{1}{\mathrm{baseN}}+\frac{1}{\mathrm{baseM}}\right) \\
-&\quad{}\times \mathrm{sizeof}(\mathrm{dtype}) \\
+&\quad{}\times \left(\mathrm{sizeof}(\mathrm{dtype})\right) \\
 &\quad{}\times 16\times C_0\times16\times \text{核数}\times\text{频率}
 \end{aligned}
 $$
@@ -258,7 +254,7 @@ $$
 \begin{aligned}
 &\frac{\mathrm{baseM}\cdot\mathrm{baseK}\cdot\mathrm{baseN}}{16\times C_0\times16\times\text{频率}} \\
 &\geq \left(\frac{\mathrm{baseM}\cdot\mathrm{baseK}}{\mathrm{BandWidth}_{\mathrm{L0A}}}+\frac{\mathrm{baseN}\cdot\mathrm{baseK}}{\mathrm{BandWidth}_{\mathrm{L0B}}}\right) \\
-&\quad{}\times \mathrm{sizeof}(\mathrm{dtype})
+&\quad{}\times \left(\mathrm{sizeof}(\mathrm{dtype})\right)
 \end{aligned}
 $$
 
@@ -268,7 +264,7 @@ $$
 \begin{aligned}
 &\frac{\mathrm{baseM}\cdot\mathrm{baseN}}{16\times C_0\times16\times\text{频率}} \\
 &\geq \left(\frac{\mathrm{baseM}}{\mathrm{BandWidth}_{\mathrm{L0A}}}+\frac{\mathrm{baseN}}{\mathrm{BandWidth}_{\mathrm{L0B}}}\right) \\
-&\quad{}\times \mathrm{sizeof}(\mathrm{dtype})
+&\quad{}\times \left(\mathrm{sizeof}(\mathrm{dtype})\right)
 \end{aligned}
 $$
 
@@ -277,12 +273,12 @@ $$
 $$
 \begin{aligned}
 \mathrm{BandWidth}_{\mathrm{mte1}}&\geq \left(\frac{1}{\mathrm{baseN}}+\frac{1}{\mathrm{baseM}}\right) \\
-&\quad{}\times \mathrm{sizeof}(\mathrm{dtype}) \\
+&\quad{}\times \left(\mathrm{sizeof}(\mathrm{dtype})\right) \\
 &\quad{}\times 16\times C_0\times16\times \text{频率}
 \end{aligned}
 $$
 
-用前面定义的单核每拍乘加次数 $u$ 和输入元素字节数 $s$，将 MTE1 和 MTE2 的带宽条件并列写为
+当 A、B 使用相同数据类型，即 $s_A=s_B=s$ 时，MTE1 和 MTE2 的带宽条件可并列写为
 
 $$
 \begin{aligned}
@@ -302,14 +298,14 @@ MTE1 的带宽要求由单核算力和 `baseM`、`baseN` 决定。增大 `baseK`
 $$
 \begin{aligned}
 &\frac{M\times K\times N}{16\times C_0\times16\times\text{核数}\times\text{频率}} \\
-&\geq \frac{M\times N\times s_C}{\mathrm{BandWidth}_{\mathrm{fixp}}}
+&\geq \frac{M\times N\times \mathrm{sizeof}(\mathrm{dtype})}{\mathrm{BandWidth}_{\mathrm{fixp}}}
 \end{aligned}
 $$
 
 约去 $MN$，得到 FIXPIPE 搬出可被计算覆盖的条件。
 
 $$
-\mathrm{BandWidth}_{\mathrm{fixp}}\geq\frac{16\times C_0\times16\times\text{核数}\times\text{频率}}{K}\cdot s_C
+\mathrm{BandWidth}_{\mathrm{fixp}}\geq\frac{16\times C_0\times16\times\text{核数}\times\text{频率}}{K}\cdot \mathrm{sizeof}(\mathrm{dtype})
 $$
 
 所需的写回带宽与完整归约长度 $K$ 成反比。给定算力和写回带宽，两条流水耗时相等时的临界值为
